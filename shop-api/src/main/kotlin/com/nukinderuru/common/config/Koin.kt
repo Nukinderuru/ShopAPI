@@ -4,6 +4,8 @@ import com.nukinderuru.auth.AuthClient
 import com.nukinderuru.auth.GrpcAuthClient
 import com.nukinderuru.auth.grpc.AuthServiceGrpcKt
 import com.nukinderuru.data.db.DatabaseConfig
+import com.nukinderuru.data.cache.ImageCache
+import com.nukinderuru.data.cache.LettuceImageCache
 import com.nukinderuru.data.repository.ClientRepository
 import com.nukinderuru.data.repository.ExposedClientRepository
 import com.nukinderuru.data.repository.ExposedImageRepository
@@ -27,6 +29,8 @@ import io.ktor.server.application.install
 import io.grpc.ManagedChannel
 import io.grpc.ManagedChannelBuilder
 import org.jetbrains.exposed.sql.Database
+import io.lettuce.core.RedisClient
+import io.lettuce.core.RedisURI
 import org.koin.ktor.plugin.Koin
 import org.koin.dsl.module
 import org.koin.dsl.onClose
@@ -44,6 +48,20 @@ fun Application.configureDependencyInjection() {
                 single<Database>(createdAtStart = true) {
                     get<DatabaseConfig>().connect(get<HikariDataSource>())
                 }
+                single<RedisClient> {
+                    RedisClient.create(
+                        RedisURI.Builder.redis(
+                            environment.config.property("redis.host").getString(),
+                            environment.config.property("redis.port").getString().toInt()
+                        ).build()
+                    )
+                } onClose { client -> client?.shutdown() }
+                single<ImageCache> {
+                    LettuceImageCache(
+                        get(),
+                        environment.config.property("redis.imageCacheTtlSeconds").getString().toLong()
+                    )
+                } onClose { cache -> (cache as? LettuceImageCache)?.close() }
                 single<ManagedChannel> {
                     ManagedChannelBuilder.forAddress(
                         environment.config.property("auth.host").getString(),
@@ -59,7 +77,7 @@ fun Application.configureDependencyInjection() {
                 single<SupplierRepository> { ExposedSupplierRepository(get()) }
                 single<ImageRepository> { ExposedImageRepository(get()) }
                 single { ClientService(get()) }
-                single { ImageService(get()) }
+                single { ImageService(get(), get()) }
                 single { ProductService(get()) }
                 single { ProductUpdateBroadcaster() }
                 single { ProductEventService(get(), get()) }

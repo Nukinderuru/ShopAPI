@@ -12,21 +12,20 @@ class ExposedImageRepository(private val database: Database) : ImageRepository {
         ImageEntity.findById(imageId)?.image
     }
 
-    override suspend fun findByProductId(productId: UUID): Pair<UUID, ByteArray>? = dbQuery {
-        val product = ProductEntity.findById(productId) ?: return@dbQuery null
-        val image = product.image ?: return@dbQuery null
-        image.id.value to image.image
+    override suspend fun findImageIdByProductId(productId: UUID): UUID? = dbQuery {
+        ProductEntity.findById(productId)?.image?.id?.value
     }
 
-    override suspend fun createForProduct(productId: UUID, imageBytes: ByteArray): UUID? = dbQuery {
+    override suspend fun createForProduct(productId: UUID, imageBytes: ByteArray): ImageRepository.CreatedImage? = dbQuery {
         val product = ProductEntity.findById(productId) ?: return@dbQuery null
         val previousImage = product.image
+        val previousImageId = previousImage?.id?.value
         val image = ImageEntity.new {
             image = imageBytes
         }
         product.image = image
         previousImage?.delete()
-        image.id.value
+        ImageRepository.CreatedImage(image.id.value, previousImageId)
     }
 
     override suspend fun replace(imageId: UUID, imageBytes: ByteArray): Boolean = dbQuery {

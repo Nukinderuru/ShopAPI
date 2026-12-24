@@ -23,6 +23,7 @@ The goal of the project was not only to implement a REST API, but also to unders
     - Suppliers
     - Product images
 - PostgreSQL database
+- Redis distributed cache for product image bytes (shared by API instances)
 - Repository pattern
 - DAO → DTO mapping
 - Request validation
@@ -184,6 +185,12 @@ If you use Docker Compose from this repository:
 ```bash
 AUTH_JWT_SECRET=local-secret-local-secret-local-secret docker compose up -d postgres auth-postgres
 ```
+
+Redis is started automatically when the Compose stack is started and is used
+as a shared cache for image responses. For local API runs outside Compose,
+start it with `docker compose up -d redis`. Image bytes are cached for 10
+minutes by default; PostgreSQL remains the source of truth, so requests
+continue to work if Redis is unavailable.
 
 If you use your own PostgreSQL or Podman containers, pass matching JDBC URLs through environment variables when starting the applications.
 

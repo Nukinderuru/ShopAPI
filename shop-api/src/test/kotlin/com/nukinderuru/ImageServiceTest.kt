@@ -3,6 +3,7 @@ package com.nukinderuru
 import com.nukinderuru.api.dtos.response.CreatedImageResponse
 import com.nukinderuru.common.constants.ValidationConstants
 import com.nukinderuru.data.repository.ImageRepository
+import com.nukinderuru.data.cache.ImageCache
 import com.nukinderuru.domain.service.ImageService
 import com.nukinderuru.domain.exception.NotFoundException
 import com.nukinderuru.domain.exception.ValidationException
@@ -15,7 +16,7 @@ import kotlin.test.assertFailsWith
 
 class ImageServiceTest {
     private val repository = FakeImageRepository()
-    private val service = ImageService(repository)
+    private val service = ImageService(repository, FakeImageCache())
 
     @Test
     fun `addImage returns created image id`() = runTest {
@@ -60,14 +61,14 @@ class ImageServiceTest {
 }
 
 private class FakeImageRepository : ImageRepository {
-    override suspend fun createForProduct(productId: UUID, imageBytes: ByteArray): UUID? = imageId.takeIf { productId == Companion.productId }
+    override suspend fun createForProduct(productId: UUID, imageBytes: ByteArray): ImageRepository.CreatedImage? =
+        ImageRepository.CreatedImage(imageId, null).takeIf { productId == Companion.productId }
 
     override suspend fun replace(imageId: UUID, imageBytes: ByteArray): Boolean = imageId == Companion.imageId
 
     override suspend fun deleteById(imageId: UUID): Boolean = imageId == Companion.imageId
 
-    override suspend fun findByProductId(productId: UUID): Pair<UUID, ByteArray>? =
-        (imageId to byteArrayOf(1, 2, 3)).takeIf { productId == Companion.productId }
+    override suspend fun findImageIdByProductId(productId: UUID): UUID? = imageId.takeIf { productId == Companion.productId }
 
     override suspend fun findById(imageId: UUID): ByteArray? =
         byteArrayOf(1, 2, 3).takeIf { imageId == Companion.imageId }
@@ -76,4 +77,10 @@ private class FakeImageRepository : ImageRepository {
         val productId: UUID = UUID.fromString("550e8400-e29b-41d4-a716-446655440400")
         val imageId: UUID = UUID.fromString("550e8400-e29b-41d4-a716-446655440401")
     }
+}
+
+private class FakeImageCache : ImageCache {
+    override suspend fun get(imageId: UUID): ByteArray? = null
+    override suspend fun put(imageId: UUID, imageBytes: ByteArray) = Unit
+    override suspend fun delete(imageId: UUID) = Unit
 }

@@ -2,6 +2,8 @@ package com.nukinderuru.data.cache
 
 import io.lettuce.core.RedisClient
 import io.lettuce.core.codec.RedisCodec
+import io.lettuce.core.api.StatefulRedisConnection
+import io.lettuce.core.api.sync.RedisCommands
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
@@ -9,30 +11,47 @@ import java.nio.charset.StandardCharsets
 import java.util.UUID
 
 class LettuceImageCache(
-    redisClient: RedisClient,
+    private val redisClient: RedisClient,
     private val ttlSeconds: Long
 ) : ImageCache {
-    private val connection = redisClient.connect(ImageRedisCodec)
-    private val commands = connection.sync()
+    private val connectionLock = Any()
+    private var connection: StatefulRedisConnection<String, ByteArray>? = null
+    private var closed = false
 
     override suspend fun get(imageId: UUID): ByteArray? = withContext(Dispatchers.IO) {
-        commands.get(key(imageId))
+        commands().get(key(imageId))
     }
 
     override suspend fun put(imageId: UUID, imageBytes: ByteArray) {
         withContext(Dispatchers.IO) {
-            commands.setex(key(imageId), ttlSeconds, imageBytes)
+            commands().setex(key(imageId), ttlSeconds, imageBytes)
         }
     }
 
     override suspend fun delete(imageId: UUID) {
         withContext(Dispatchers.IO) {
-            commands.del(key(imageId))
+            commands().del(key(imageId))
         }
     }
 
     fun close() {
-        connection.close()
+        synchronized(connectionLock) {
+            if (closed) return
+            closed = true
+            connection?.close()
+            connection = null
+        }
+    }
+
+    private fun commands(): RedisCommands<String, ByteArray> = synchronized(connectionLock) {
+        check(!closed) { "Image cache is closed" }
+        val activeConnection = connection
+        if (activeConnection != null && activeConnection.isOpen) {
+            activeConnection.sync()
+        } else {
+            activeConnection?.close()
+            redisClient.connect(ImageRedisCodec).also { connection = it }.sync()
+        }
     }
 
     private fun key(imageId: UUID): String = "shop:image:$imageId"

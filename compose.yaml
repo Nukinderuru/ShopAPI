@@ -94,8 +94,6 @@ services:
         condition: service_started
       rabbitmq:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     environment:
       PORT: 8080
       DATABASE_JDBC_URL: jdbc:postgresql://postgres:5432/shop
@@ -135,8 +133,6 @@ services:
         condition: service_started
       app:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     environment:
       PORT: 8081
       DATABASE_JDBC_URL: jdbc:postgresql://postgres:5432/shop?options=-c%20default_transaction_read_only%3Don
@@ -163,8 +159,6 @@ services:
       auth-service:
         condition: service_started
       app:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     environment:
       PORT: 8082

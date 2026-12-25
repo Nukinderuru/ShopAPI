@@ -51,6 +51,20 @@ services:
       retries: 12
       start_period: 10s
 
+  redis:
+    image: docker.io/library/redis:7-alpine
+    command: [ "redis-server", "--appendonly", "yes" ]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
   auth-service:
     build:
       context: .
@@ -96,6 +110,9 @@ services:
       RABBITMQ_PASSWORD: shoppass
       RABBITMQ_VHOST: /
       RABBITMQ_CONFIRM_TIMEOUT_MILLIS: 5000
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_IMAGE_CACHE_TTL_SECONDS: 600
     expose:
       - 8080
     healthcheck:
@@ -126,6 +143,9 @@ services:
       AUTH_GRPC_HOST: auth-service
       AUTH_GRPC_PORT: 9090
       AMQP_CONSUMER_ENABLED: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_IMAGE_CACHE_TTL_SECONDS: 600
     expose:
       - 8081
 
@@ -150,6 +170,9 @@ services:
       AUTH_GRPC_HOST: auth-service
       AUTH_GRPC_PORT: 9090
       AMQP_CONSUMER_ENABLED: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_IMAGE_CACHE_TTL_SECONDS: 600
     expose:
       - 8082
 
@@ -218,3 +241,4 @@ volumes:
   auth-postgres-data:
   pgadmin-data:
   rabbitmq-data:
+  redis-data:

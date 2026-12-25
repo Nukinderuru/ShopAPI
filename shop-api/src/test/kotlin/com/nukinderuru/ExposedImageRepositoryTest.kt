@@ -32,13 +32,12 @@ class ExposedImageRepositoryTest {
         val imageRepository = ExposedImageRepository(database)
         val productId = productRepository.create(productRequest())
 
-        val imageId = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))
+        val created = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))
 
-        assertNotNull(imageId)
-        val stored = imageRepository.findByProductId(productId)
-        assertNotNull(stored)
-        assertEquals(imageId, stored.first)
-        assertContentEquals(byteArrayOf(1, 2, 3), stored.second)
+        assertNotNull(created)
+        assertEquals(null, created.replacedImageId)
+        assertEquals(created.imageId, imageRepository.findImageIdByProductId(productId))
+        assertContentEquals(byteArrayOf(1, 2, 3), imageRepository.findById(created.imageId))
     }
 
     @Test
@@ -54,7 +53,7 @@ class ExposedImageRepositoryTest {
         val productRepository = ExposedProductRepository(database)
         val imageRepository = ExposedImageRepository(database)
         val productId = productRepository.create(productRequest())
-        val imageId = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))!!
+        val imageId = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))!!.imageId
 
         val replaced = imageRepository.replace(imageId, byteArrayOf(4, 5))
 
@@ -68,7 +67,7 @@ class ExposedImageRepositoryTest {
         val productRepository = ExposedProductRepository(database)
         val imageRepository = ExposedImageRepository(database)
         val productId = productRepository.create(productRequest())
-        val imageId = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))!!
+        val imageId = imageRepository.createForProduct(productId, byteArrayOf(1, 2, 3))!!.imageId
 
         val deleted = imageRepository.deleteById(imageId)
 
@@ -78,6 +77,20 @@ class ExposedImageRepositoryTest {
             assertNull(ProductEntity.findById(productId)?.image)
             assertNull(ImageEntity.findById(imageId))
         }
+    }
+
+    @Test
+    fun `createForProduct returns replaced image id in same operation`() = runTest {
+        val database = createDatabase()
+        val productRepository = ExposedProductRepository(database)
+        val imageRepository = ExposedImageRepository(database)
+        val productId = productRepository.create(productRequest())
+        val firstImageId = imageRepository.createForProduct(productId, byteArrayOf(1))!!.imageId
+
+        val replacement = imageRepository.createForProduct(productId, byteArrayOf(2))!!
+
+        assertEquals(firstImageId, replacement.replacedImageId)
+        assertEquals(replacement.imageId, imageRepository.findImageIdByProductId(productId))
     }
 
     @Test

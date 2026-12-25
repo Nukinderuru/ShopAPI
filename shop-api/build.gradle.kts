@@ -18,6 +18,7 @@ val logbackVersion = project.property("logbackVersion") as String
 val testcontainersVersion = project.property("testcontainersVersion") as String
 val grpcVersion = project.property("grpcVersion") as String
 val amqpClientVersion = project.property("amqpClientVersion") as String
+val lettuceVersion = project.property("lettuceVersion") as String
 
 application {
     mainClass.set("io.ktor.server.netty.EngineMain")
@@ -79,6 +80,9 @@ dependencies {
 
     // RabbitMQ
     implementation("com.rabbitmq:amqp-client:${amqpClientVersion}")
+
+    // Redis image cache
+    implementation("io.lettuce:lettuce-core:$lettuceVersion")
 
     // Logging
     implementation("ch.qos.logback:logback-classic:$logbackVersion")

@@ -1,232 +1,215 @@
 # Shop API & Nginx Infrastructure
 
-A learning project focused on backend development and web server configuration.
+A learning project exploring Kotlin backend development and the infrastructure around a multi-service web application: authentication, asynchronous messaging, real-time updates, distributed caching, and an HTTPS reverse proxy.
 
-The project consists of three parts:
+## Overview
 
-- **RESTful Shop API** implemented with Kotlin, Ktor and PostgreSQL.
-- **Authorization service** implemented as a separate gRPC application with its own PostgreSQL database.
-- **Nginx infrastructure** providing reverse proxying, routing, load balancing, caching, compression and HTTPS.
+The project consists of:
 
-The goal of the project was not only to implement a REST API, but also to understand how a production-like web infrastructure is built around a backend application.
+- **Shop API** — a Kotlin/Ktor REST API backed by PostgreSQL, deployed as one primary instance and two read-only instances.
+- **Auth service** — a separate Kotlin gRPC application with its own PostgreSQL database.
+- **Product event generator** — a background worker that generates product changes and publishes events to RabbitMQ.
+- **RabbitMQ** — asynchronous product-event delivery, retries, and dead-letter handling.
+- **Redis** — a shared cache for product image bytes.
+- **Nginx** — the public HTTPS entry point, providing routing, load balancing, proxy caching, and compression.
 
----
+The goal is not only to implement a REST API, but also to understand how backend services communicate, recover from failures, and operate behind a web server.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Client[Browser / API client] --> Nginx[Nginx / HTTPS]
+    Nginx --> Primary[Shop API / primary]
+    Nginx --> Read1[Shop API / read-only 1]
+    Nginx --> Read2[Shop API / read-only 2]
+
+    Primary --> ShopDB[(Shop PostgreSQL)]
+    Primary --> Redis[(Redis image cache)]
+    Primary --> Auth[gRPC Auth service]
+    
+    Read1 --> ShopDB[(Shop PostgreSQL)]
+    Read1 --> Redis[(Redis image cache)]
+    Read1 --> Auth[gRPC Auth service]
+    
+    Read2 --> ShopDB[(Shop PostgreSQL)]
+    Read2 --> Redis[(Redis image cache)]
+    Read2 --> Auth[gRPC Auth service]
+    
+    Auth --> AuthDB[(Auth PostgreSQL)]
+
+    Generator[Product event generator] -->|publish| RabbitMQ[(RabbitMQ)]
+    RabbitMQ -->|consume| Primary
+    Generator -->|read product data| ShopDB
+    Primary -->|SSE / WebSocket events| Client
+```
+
+The **primary Shop API instance** consumes RabbitMQ events and applies product updates. Read-only instances serve requests but do not consume those events. Redis is accessible to all three API instances.
 
 ## Features
 
-### REST API
+### Shop REST API
 
-- RESTful API design
-- CRUD operations for:
-    - Clients
-    - Products
-    - Suppliers
-    - Product images
-- PostgreSQL database
-- Redis distributed cache for product image bytes (shared by API instances)
-- Repository pattern
-- DAO → DTO mapping
-- Request validation
-- Proper HTTP status codes
-- Pagination
-- Binary image download
-- OpenAPI specification generation
-- Swagger UI
-- Integration with the authorization service through gRPC
-- Public registration, authentication and password reset endpoints
-- JWT-based authorization for protected endpoints
-- Custom route authorization marker with middleware-based token validation
+- CRUD operations for clients, products, suppliers, and product images.
+- PostgreSQL persistence with Exposed and Liquibase migrations.
+- Repository pattern, DAO-to-DTO mapping, request validation, and appropriate HTTP status codes.
+- Pagination, binary image upload/download, OpenAPI specification, and Swagger UI.
+- gRPC integration with the authorization service.
+- JWT-based access control for protected endpoints.
+- Live product updates over **Server-Sent Events (SSE)** and **WebSockets**.
 
-### Authorization service
+### Authentication and authorization
 
-- Separate `auth-service` application
-- Separate PostgreSQL database for authorization data
-- gRPC-only API described in `auth-contract/src/main/proto/auth.proto`
-- User registration with signed JWT token response
-- Username/password authentication with signed JWT token response
-- JWT token validation for the shop API middleware
-- Password change by valid token and old password
-- Password reset with a temporary password printed to the auth-service console
-- Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, not plain text
-- Dependency injection through Koin interfaces
+- Dedicated `auth-service` with a separate PostgreSQL database.
+- gRPC contract defined in `auth-contract/src/main/proto/auth.proto`.
+- User registration, authentication, token validation, password change, and password reset.
+- JWT signing and validation; passwords stored as salted PBKDF2-HMAC-SHA256 hashes.
+- Route authorization marker and middleware-based token validation in Shop API.
+- Public authentication routes: `POST /api/v1/register`, `POST /api/v1/auth`, and `POST /api/v1/reset`.
+- Public product catalog and image-read routes; protected client/supplier routes and product/image mutations.
 
-### Shop API authorization
+### Asynchronous product events with RabbitMQ
 
-- Public endpoints:
-    - `POST /api/v1/register`
-    - `POST /api/v1/auth`
-    - `POST /api/v1/reset`
-- Public catalog endpoints:
-    - product read endpoints
-    - product image read endpoint
-- Protected endpoints require `Authorization: Bearer <jwt>`
-- Client and supplier endpoints are protected, including `GET` requests
-- Product and image mutation endpoints are protected
-- Invalid, missing or malformed tokens return `401 Unauthorized`
+The product event generator reads product data and creates change events with unique `eventId` values. It **publishes events to RabbitMQ instead of calling the Shop API over HTTP**. The primary Shop API consumes and processes the messages.
 
----
+```mermaid
+flowchart LR
+    Generator[Event generator] -->|persistent publish + confirm| Exchange[product.events exchange]
+    Exchange --> Queue[Main queue]
+    Queue --> Consumer[Primary API consumer]
+    Consumer -->|transactional update + event ID| DB[(PostgreSQL)]
+    Consumer -->|successful update| Updates[SSE / WebSocket broadcaster]
+    Consumer -->|transient failure| Retry[Delayed retry queues]
+    Retry -->|TTL expires| Queue
+    Consumer -->|invalid / exhausted retry| DLQ[Dead-letter queue]
+```
 
-### Nginx configuration
+Reliability mechanisms include:
 
-- Reverse proxy to the backend application
-- URL routing
-- API version redirection (`/api → /api/v1`)
-- Swagger publishing
-- Static content serving
-- pgAdmin reverse proxy
-- Nginx status page
-- Load balancing for GET requests (2:1:1)
-- Proxy caching
-- Gzip compression
-- Local HTTPS with a self-signed certificate
+- Durable exchanges and queues, persistent messages, publisher confirmations, and mandatory routing.
+- Manual consumer acknowledgements, with a prefetch limit of one message.
+- Delayed retries for transient errors (**5 s, 30 s, and 120 s**), followed by a dead-letter queue when attempts are exhausted.
+- Rejection of malformed or invalid events without requeueing; stale, missing-product, and duplicate events are acknowledged without unnecessary retries.
+- **Idempotent processing** using `eventId` and a `processed_product_events` table. Product changes and processed-event records are committed in the same PostgreSQL transaction.
+- Consumer supervision with reconnection, graceful shutdown, and AMQP resource cleanup.
 
----
+After a successful database update, the primary instance broadcasts the change to its connected SSE/WebSocket clients. Live notifications are best-effort; they are not stored in a separate transactional outbox.
+
+### Redis distributed image cache
+
+Product image **bytes** are cached in Redis using the **cache-aside** pattern. The cache is shared across the three Shop API instances, while PostgreSQL remains the source of truth.
+
+| Setting | Value |
+| --- | --- |
+| Redis key | `shop:image:{imageId}` |
+| Value | Binary image bytes |
+| Default TTL | **600 seconds (10 minutes)** |
+| Cache strategy | Cache-aside (read-through at the service layer) |
+| Source of truth | PostgreSQL |
+
+**On image retrieval:**
+
+1. For a product-specific image request, look up the current `productId → imageId` association in PostgreSQL first.
+2. Look for the image bytes in Redis.
+3. On a cache hit, return the cached bytes without retrieving the image bytes from PostgreSQL.
+4. On a cache miss, load the bytes from PostgreSQL, cache them with the configured TTL, and return them.
+
+**On image changes:** replacing or deleting an image invalidates its cache entry; assigning a new image to a product invalidates the previous image's entry.
+
+Redis is an **optional optimization**: connections are initialized lazily, and failed cache operations are logged while requests fall back to PostgreSQL. The API can start when Redis is unavailable. Cache invalidation is best-effort, so a failed invalidation may leave a stale value until its TTL expires.
+
+### Nginx and deployment
+
+- HTTPS reverse proxy with a self-signed local TLS certificate.
+- URL routing, Swagger publishing, static content, pgAdmin proxying, and an Nginx status page.
+- Weighted load balancing for supported GET requests: **2:1:1** across the primary and two read-only Shop API instances.
+- Write operations routed to the primary instance.
+- HTTP proxy caching for configured cacheable requests, separate from the Redis image cache.
+- Gzip compression for text-based content.
+- Docker Compose / Podman Compose deployment.
 
 ## Technologies
 
-### Backend
+| Area | Technologies |
+| --- | --- |
+| Backend | Kotlin, Ktor, Kotlin Coroutines, Koin |
+| Data | PostgreSQL, Exposed, Liquibase |
+| Authentication | gRPC, Protocol Buffers, JWT |
+| Messaging | RabbitMQ, AMQP client |
+| Distributed cache | Redis, Lettuce |
+| Real-time communication | SSE, WebSockets |
+| API documentation | OpenAPI, Swagger UI |
+| Infrastructure | Nginx, Docker / Podman, OpenSSL, pgAdmin |
+| Testing | Kotlin test, MockK, Testcontainers |
 
-- Kotlin
-- Ktor
-- PostgreSQL
-- Exposed
-- Liquibase
-- gRPC / Protocol Buffers
-- JWT
-- Koin
-- OpenAPI / Swagger
+## Running locally
 
-### Infrastructure
+### Option A — start the complete stack with Compose
 
-- Nginx
-- Docker / Podman
-- pgAdmin
-- OpenSSL
-
----
-
-## What I learned
-
-During this project I explored:
-
-- RESTful API design principles
-- gRPC service contracts and generated Kotlin stubs
-- JWT-based authentication and authorization
-- Password hashing with salt
-- Dependency injection with interfaces and IOC container
-- HTTP methods and status codes
-- OpenAPI documentation generation
-- Reverse proxying
-- Request routing in Nginx
-- Load balancing strategies
-- Proxy caching
-- Gzip compression
-- HTTPS and TLS
-- Self-signed certificate generation
-- Basic production-like web server configuration
-
----
-
-## Implemented Nginx features
-
-### Reverse proxy
-
-Nginx acts as the public entry point for the application and forwards incoming requests to the backend service.
-
-### Routing
-
-Configured routes include:
-
-- `/api` → `/api/v1`
-- `/api/v1` → Swagger UI
-- `/admin` → pgAdmin
-- `/status` → Nginx status page
-- `/` → static website
-
-### Load balancing
-
-Three backend instances are configured.
-
-GET requests are distributed with a weighted **2:1:1** ratio:
-
-- Primary backend (weight = 2)
-- Read replica #1 (weight = 1)
-- Read replica #2 (weight = 1)
-
-Write operations are always sent to the primary backend.
-
-### Proxy cache
-
-Proxy caching is configured for cacheable GET requests according to the project requirements.
-
-### Compression
-
-Gzip compression is enabled for text-based content while excluding media files.
-
-### HTTPS
-
-A local HTTPS environment is configured using:
-
-- custom local domain
-- self-signed TLS certificate
-- OpenSSL
-- Nginx SSL termination
-
----
-
-## Local Run
-
-### 1. Start PostgreSQL databases
-
-The shop API and auth service use different PostgreSQL databases.
-
-If you use Docker Compose from this repository:
+From the repository root, configure the required environment variables (including `AUTH_JWT_SECRET`), then run one of the following:
 
 ```bash
-AUTH_JWT_SECRET=local-secret-local-secret-local-secret docker compose up -d postgres auth-postgres
+# Docker
+AUTH_JWT_SECRET=local-secret-local-secret-local-secret docker compose up -d --build
+
+# Or Podman (when podman-compose is installed)
+AUTH_JWT_SECRET=local-secret-local-secret-local-secret podman-compose up -d --build
 ```
 
-Redis is started automatically when the Compose stack is started and is used
-as a shared cache for image responses. For local API runs outside Compose,
-start it with `docker compose up -d redis`. Image bytes are cached for 10
-minutes by default; PostgreSQL remains the source of truth, so requests
-continue to work if Redis is unavailable.
+The secret above is **only a local development example**; use a different, securely managed value outside local testing.
 
-If you use your own PostgreSQL or Podman containers, pass matching JDBC URLs through environment variables when starting the applications.
+Compose starts the Shop API instances, auth service, databases, event generator, RabbitMQ, Redis, Nginx, and pgAdmin. The generator needs existing products in the Shop database before it can produce meaningful update events.
 
-### 2. Start auth-service
+For the **personal Podman Compose configuration** used during development:
+
+- Live updates page: `https://localhost:8444/product-updates.html`
+- HTTPS uses a self-signed certificate, so your browser or HTTP client may require local trust configuration.
+
+Ports may differ between deployments; consult `compose.yaml` for the actual host port mappings.
+
+Useful commands:
+
+```bash
+podman-compose ps
+podman-compose logs --tail=100 app
+podman-compose logs --tail=100 product-event-generator
+podman-compose logs --tail=100 rabbitmq
+podman-compose logs --tail=100 redis
+
+# To stop the stack without deleting named volumes:
+podman-compose down
+```
+
+### Option B — run services from Gradle
+
+Start the required PostgreSQL databases, and run the services separately:
 
 ```bash
 ./gradlew :auth-service:run
-```
-
-### 3. Start shop-api
-
-```bash
 ./gradlew :shop-api:run
 ```
 
-### 4. Open Swagger
+If needed, start RabbitMQ and Redis with Compose:
 
-When running `shop-api` directly:
+```bash
+docker compose up -d rabbitmq redis
+```
+
+RabbitMQ event consumption is controlled by `AMQP_CONSUMER_ENABLED` (disabled by default for local runs). If you enable it, configure the RabbitMQ connection and start the event generator separately. Redis can be unavailable without preventing image requests from using PostgreSQL.
+
+When Shop API is running directly on port 8080, Swagger is available at:
 
 ```text
 http://localhost:8080/swagger
 ```
 
-When running through nginx from Docker Compose:
-
-```text
-http://localhost:8081/swagger
-```
-
-### 5. Try authentication
+### Try the API
 
 Register a user:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/register \
-  -H "Content-Type: application/json" \
+  -H 'Content-Type: application/json' \
   -d '{"email":"example@gmail.com","firstName":"John","lastName":"Doe","phone":"+79991234567","password":"secretPassword123!"}'
 ```
 
@@ -234,27 +217,59 @@ Authenticate:
 
 ```bash
 curl -X POST http://localhost:8080/api/v1/auth \
-  -H "Content-Type: application/json" \
+  -H 'Content-Type: application/json' \
   -d '{"email":"example@gmail.com","password":"secretPassword123!"}'
 ```
 
-Call a protected endpoint:
+Access a protected endpoint:
 
 ```bash
 curl http://localhost:8080/api/v1/clients \
-  -H "Authorization: Bearer <TOKEN>"
+  -H 'Authorization: Bearer <TOKEN>'
 ```
 
-Call a public catalog endpoint:
+Read the public product catalog:
 
 ```bash
 curl http://localhost:8080/api/v1/products/available
 ```
 
----
+For the Compose deployment, use its configured HTTPS host and port instead of `http://localhost:8080`.
+
+## Tests and verification
+
+Run the test suite from the repository root:
+
+```bash
+./gradlew test
+```
+
+The project includes tests for product-event serialization, RabbitMQ consumer retry/acknowledgement behavior, broker queue topology, consumer shutdown/restart, image-cache hits and misses, invalidation, Redis TTL, and fallback to PostgreSQL when Redis is unavailable. Tests using Testcontainers require an available container runtime.
+
+To inspect the image cache in the personal Podman stack, request an existing image through the API and then run:
+
+```bash
+podman exec shopapi-personal_redis_1 redis-cli --scan --pattern 'shop:image:*'
+
+# Replace IMAGE_ID with the returned UUID:
+podman exec shopapi-personal_redis_1 redis-cli TTL 'shop:image:IMAGE_ID'
+```
+
+A newly cached image should have a TTL near **600 seconds**; repeated reads should register Redis cache hits. To test fallback, stop Redis temporarily and confirm the same image still loads from PostgreSQL, then start Redis again.
+
+## What I learned
+
+This project provided hands-on experience with:
+
+- REST API design, documentation, validation, and layered architecture.
+- gRPC service boundaries, JWT authentication, and secure password storage.
+- Nginx routing, HTTPS, load balancing, and proxy caching.
+- **Message delivery guarantees:** publisher confirms, acknowledgements, retries, dead-letter queues, and idempotent database updates.
+- **Real-time delivery** through SSE and WebSockets.
+- **Distributed caching:** cache-aside, TTL, invalidation, cache misses, and graceful degradation when Redis is unavailable.
+- Integration testing against real PostgreSQL, RabbitMQ, and Redis instances with Testcontainers.
+- Operating and debugging multi-container applications with Docker and Podman.
 
 ## Project purpose
 
-This project was created as part of a backend development curriculum to gain practical experience with both REST API development and deployment infrastructure.
-
-Rather than focusing only on application code, the project demonstrates how backend services are exposed to clients through a properly configured web server.
+Created as part of a backend development curriculum, this project gradually evolved from a REST API and Nginx configuration exercise into a small distributed backend system. It demonstrates how authentication, messaging, caching, real-time updates, and deployment infrastructure fit together—and how the application behaves when individual dependencies fail.
